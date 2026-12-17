@@ -9,6 +9,12 @@
   <meta name="copyright" content="© 2026 محمد شراح. جميع الحقوق محفوظة">
   <script>try{var _t=localStorage.getItem('dhukhr_theme');if(_t==='dark'||(!_t&&window.matchMedia&&matchMedia('(prefers-color-scheme: dark)').matches))document.documentElement.classList.add('dark')}catch(e){}</script>
   <script src="https://cdn.tailwindcss.com"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+<script>
+  const SUPABASE_URL = 'https://bmeiblzehrpxqahjhhkf.supabase.co';
+  const SUPABASE_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImJtZWlibHplaHJweHFhaGpoaGtmIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTc1MDUzMjcsImV4cCI6MjExMzA4MTMyN30.axMh-SjgA6jLvSiguOI-2aWdbc2ePJdQbVhqu5zWPLk';
+  const sb = window.supabase.createClient(SUPABASE_URL, SUPABASE_KEY);
+</script>
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Cairo:wght@400;500;600;700;800;900&display=swap" rel="stylesheet" />
