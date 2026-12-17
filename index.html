@@ -7922,5 +7922,40 @@
   else document.addEventListener('DOMContentLoaded', init);
 })();
 </script>
+  <script id="dhukhr-clear-demo">
+(function () {
+  if (typeof RESOURCES !== 'undefined') RESOURCES.length = 0;
+  if (typeof COURSE_QA !== 'undefined') COURSE_QA.length = 0;
+  if (typeof BOUNTIES !== 'undefined') BOUNTIES.length = 0;
+  if (typeof PENDING_VERIFICATIONS !== 'undefined') PENDING_VERIFICATIONS.length = 0;
+  if (typeof SUPPORT_TICKETS !== 'undefined') SUPPORT_TICKETS.length = 0;
+  if (typeof TRAINING_COURSES !== 'undefined') TRAINING_COURSES.length = 0;
+  if (typeof STUDY_GROUPS !== 'undefined') STUDY_GROUPS.length = 0;
+  if (typeof SEED_NOTES !== 'undefined') SEED_NOTES.length = 0;
+  if (typeof SALES !== 'undefined') SALES.length = 0;
+  if (typeof REPORTS !== 'undefined') REPORTS.length = 0;
+
+  if (typeof COURSE_CHATS !== 'undefined') {
+    Object.keys(COURSE_CHATS).forEach(function (k) { delete COURSE_CHATS[k]; });
+  }
+  if (typeof QUESTION_BANK !== 'undefined') {
+    Object.keys(QUESTION_BANK).forEach(function (k) { delete QUESTION_BANK[k]; });
+  }
+  if (typeof PAGE_NOTES !== 'undefined') {
+    Object.keys(PAGE_NOTES).forEach(function (k) { delete PAGE_NOTES[k]; });
+  }
+
+  try {
+    Object.keys(localStorage).forEach(function (k) {
+      if (k.indexOf('dhukhr_') === 0 && k !== 'dhukhr_theme') {
+        localStorage.removeItem(k);
+      }
+    });
+  } catch (e) {}
+
+  if (typeof window.renderTopBars === 'function') window.renderTopBars();
+  if (typeof window.renderApp === 'function') window.renderApp();
+})();
+</script>
 </body>
 </html>
