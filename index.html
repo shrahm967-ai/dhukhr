@@ -7957,5 +7957,181 @@
   if (typeof window.renderApp === 'function') window.renderApp();
 })();
 </script>
+  <script id="dhukhr-resources-sync">
+(function () {
+  if (typeof sb === 'undefined' || !sb || !sb.from) return;
+
+  function toUiResource(row) {
+    return {
+      id: row.id,
+      courseId: row.course_id,
+      authorId: row.author_id,
+      title: row.title || '',
+      description: row.description || '',
+      category: row.category || 'summary',
+      kind: row.kind || 'file',
+      price: Number(row.price) || 0,
+      filePath: row.file_path || '',
+      previewPath: row.preview_path || '',
+      isApproved: Boolean(row.is_approved),
+      underReview: Boolean(row.under_review),
+      removed: Boolean(row.removed),
+      term: row.term || '',
+      version: Number(row.version) || 1,
+      views: Number(row.views) || 0,
+      previews: Number(row.previews) || 0,
+      helpfulCount: Number(row.helpful_count) || 0,
+      rating: Number(row.rating) || 5.0,
+      createdAt: row.created_at ? Date.parse(row.created_at) : Date.now(),
+      errata: []
+    };
+  }
+
+  async function loadResourcesFromSupabase() {
+    try {
+      const { data, error } = await sb
+        .from('resources')
+        .select('*')
+        .order('created_at', { ascending: false });
+
+      if (error) {
+        console.warn('تعذر جلب الملفات من Supabase:', error.message);
+        return;
+      }
+
+      if (Array.isArray(data) && typeof RESOURCES !== 'undefined') {
+        RESOURCES.length = 0;
+        data.forEach(function (r) {
+          if (!r.removed) RESOURCES.push(toUiResource(r));
+        });
+        if (typeof window.renderTopBars === 'function') window.renderTopBars();
+        if (typeof window.renderApp === 'function') window.renderApp();
+      }
+    } catch (e) {
+      console.warn('خطأ أثناء مزامنة الملفات:', e);
+    }
+  }
+
+  // التقاط الملف الحقيقي من نافذة رفع الطالب/الإدارة إن وُجد input[type="file"]
+  document.addEventListener('change', function (e) {
+    const inp = e.target;
+    if (inp && inp.type === 'file' && inp.files && inp.files[0]) {
+      window.__dhukhrPendingFile = inp.files[0];
+    }
+  }, true);
+
+  const origPublish = window.publishStudentUploadedContent;
+  if (typeof origPublish === 'function') {
+    window.publishStudentUploadedContent = async function () {
+      const user = (typeof getCurrentUser === 'function') ? getCurrentUser() : null;
+      const { data: authData } = await sb.auth.getUser();
+      const authUser = authData && authData.user ? authData.user : null;
+
+      if (!authUser) {
+        if (typeof showToast === 'function') {
+          showToast('يرجى تسجيل الدخول بحساب حقيقي في المنصة قبل نشر المحتوى.', 'warning');
+        }
+        return;
+      }
+
+      const titleInput = document.getElementById('stuUploadTitle');
+      const descInput = document.getElementById('stuUploadDesc');
+      const course = (typeof COURSES !== 'undefined' && typeof studentUploadDraft !== 'undefined')
+        ? (COURSES.find(function (c) { return c.id === studentUploadDraft.selectedCourseId; }) || COURSES[0])
+        : null;
+
+      const contentType = (typeof studentUploadDraft !== 'undefined' && studentUploadDraft.contentType) || 'file';
+      const pricingType = (typeof studentUploadDraft !== 'undefined' && studentUploadDraft.pricingType) || 'free';
+      const fileName = (typeof studentUploadDraft !== 'undefined' && studentUploadDraft.fileName) || 'material.pdf';
+
+      const title = (titleInput && titleInput.value ? titleInput.value.trim() : '') ||
+        ((contentType === 'video' ? 'شرح فيديو' : 'ملخص') + (course ? ' مقرر ' + course.code + ' — ' + course.name : ''));
+      const description = (descInput && descInput.value ? descInput.value.trim() : '') ||
+        ('محتوى مرفوع بواسطة ' + ((user && user.name) || authUser.email) + ' (' + fileName + ').');
+
+      if (typeof similarityGate === 'function' && !similarityGate(title, description)) return;
+
+      const isPaid = pricingType === 'paid';
+      const price = isPaid ? Math.max(10, Number(studentUploadDraft && studentUploadDraft.price) || 35) : 0;
+      const category = contentType === 'video'
+        ? (isPaid ? 'paid_video' : 'free_video')
+        : ((user && user.role === 'faculty') ? 'faculty_official' : 'summary');
+
+      let filePath = null;
+      const bucket = isPaid ? 'resources-paid' : 'resources-free';
+      const fileToUpload = window.__dhukhrPendingFile || null;
+
+      if (fileToUpload && sb.storage) {
+        const safeName = fileToUpload.name.replace(/[^a-zA-Z0-9._-]/g, '_');
+        const storageKey = authUser.id + '/' + Date.now() + '_' + safeName;
+        const { data: upData, error: upErr } = await sb.storage
+          .from(bucket)
+          .upload(storageKey, fileToUpload, { upsert: false });
+
+        if (upErr) {
+          if (typeof showToast === 'function') {
+            showToast('فشل رفع الملف إلى التخزين: ' + upErr.message, 'warning');
+          }
+          return;
+        }
+        filePath = (upData && upData.path) ? upData.path : storageKey;
+      }
+
+      const roleNow = (user && user.role) || 'student';
+      const autoApprove = (roleNow === 'admin' || roleNow === 'faculty' || roleNow === 'tutor');
+
+      const payload = {
+        course_id: course ? course.id : 'course-101-سلم',
+        author_id: authUser.id,
+        title: title,
+        description: description,
+        category: category,
+        kind: contentType === 'video' ? 'video' : 'file',
+        price: price,
+        file_path: filePath,
+        is_approved: autoApprove,
+        under_review: !autoApprove,
+        removed: false
+      };
+
+      const { data: inserted, error: insErr } = await sb
+        .from('resources')
+        .insert(payload)
+        .select('*')
+        .single();
+
+      if (insErr) {
+        if (typeof showToast === 'function') {
+          showToast('تعذر حفظ المرجع في قاعدة البيانات: ' + insErr.message, 'warning');
+        }
+        return;
+      }
+
+      window.__dhukhrPendingFile = null;
+      if (typeof RESOURCES !== 'undefined' && inserted) {
+        RESOURCES.unshift(toUiResource(inserted));
+      }
+
+      if (!isPaid && user) {
+        user.points = (Number(user.points) || 0) + 25;
+      }
+
+      if (typeof closeModal === 'function') closeModal();
+      if (typeof window.renderTopBars === 'function') window.renderTopBars();
+      if (typeof window.renderApp === 'function') window.renderApp();
+
+      if (typeof showToast === 'function') {
+        showToast(
+          autoApprove
+            ? 'تم حفظ ونشر المحتوى في قاعدة البيانات بنجاح!'
+            : 'تم إرسال المحتوى للمراجعة وسيظهر للطلاب بعد الاعتماد!'
+        );
+      }
+    };
+  }
+
+  loadResourcesFromSupabase();
+})();
+</script>
 </body>
 </html>
