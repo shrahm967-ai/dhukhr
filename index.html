@@ -7152,28 +7152,157 @@
 
     renderTopBars();
     renderApp();
-  </script>
-  <script id="dhukhr-auth-patch">
+  </script><script id="dhukhr-auth-patch">
 (function () {
-  var VALID_ROLES = ['student', 'tutor', 'faculty', 'support', 'admin'];
+  var VALID_ROLES = ['student', 'faculty', 'support', 'admin', 'tutor'];
+  var LOGIN_ROLE_META = [
+    { key: 'student', label: 'طالب', icon: '👨‍🎓' },
+    { key: 'faculty', label: 'دكتور', icon: '🎓' },
+    { key: 'support', label: 'دعم فني', icon: '🎧' },
+    { key: 'admin', label: 'مدير المنصة', icon: '🛡️' },
+    { key: 'tutor', label: 'شارح معتمد', icon: '💼', full: true }
+  ];
   var ROLE_LABELS = {
     student: 'طالب',
-    tutor: 'شارح معتمد',
     faculty: 'دكتور',
-    support: 'الدعم الفني',
-    admin: 'مدير المنصة'
+    support: 'دعم فني',
+    admin: 'مدير المنصة',
+    tutor: 'شارح معتمد'
   };
+
+  var origUsersSnapshot = {};
+  if (typeof USERS !== 'undefined' && USERS) {
+    Object.keys(USERS).forEach(function (k) {
+      try { origUsersSnapshot[k] = JSON.parse(JSON.stringify(USERS[k])); }
+      catch (e) { origUsersSnapshot[k] = Object.assign({}, USERS[k]); }
+    });
+  }
+
+  var origSwitchRole = (typeof window.switchRole === 'function') ? window.switchRole : null;
+  var origNavigateTo = (typeof window.navigateTo === 'function') ? window.navigateTo : null;
+  var origRenderTopBars = (typeof window.renderTopBars === 'function') ? window.renderTopBars : null;
+  var origRenderApp = (typeof window.renderApp === 'function') ? window.renderApp : null;
+  var origGetCurrentUser = (typeof window.getCurrentUser === 'function') ? window.getCurrentUser : null;
 
   var verifiedRole = 'student';
   var verifiedUserId = null;
   var verifiedEmail = '';
   var verifiedName = '';
-  var pendingExplicitLogin = false;
+  var verifiedProfile = null;
   var currentMode = 'login';
-  var obsTimer = null;
+  var selectedLoginRole = 'student';
+  var verifyingLogin = false;
+  var sessionSeq = 0;
 
-  var origSwitchRole = (typeof window.switchRole === 'function') ? window.switchRole : null;
-  var origNavigateTo = (typeof window.navigateTo === 'function') ? window.navigateTo : null;
+  function isRestrictedView(view) {
+    return view === 'admin' || view === 'support' || view === 'tutor';
+  }
+
+  var defaultView = (typeof state !== 'undefined' && state.currentView && !isRestrictedView(state.currentView))
+    ? state.currentView
+    : 'home';
+
+  function canAccessView(view) {
+    if (verifiedRole === 'admin') return true;
+    if (view === 'admin') return false;
+    if (view === 'support') return verifiedRole === 'support';
+    if (view === 'tutor') return verifiedRole === 'tutor';
+    return true;
+  }
+
+  function canSwitchTo(roleKey) {
+    if (verifiedRole === 'admin') return true;
+    return roleKey === verifiedRole;
+  }
+
+  function cloneBase(roleKey) {
+    var base = origUsersSnapshot[roleKey] || origUsersSnapshot.student || {};
+    try { return JSON.parse(JSON.stringify(base)); }
+    catch (e) { return Object.assign({}, base); }
+  }
+
+  function ensureUserBuckets(newId, templateId) {
+    if (!newId) return;
+    if (typeof state !== 'undefined') {
+      if (state.pinnedByUser && !state.pinnedByUser[newId]) {
+        state.pinnedByUser[newId] = [];
+      }
+      if (state.gpaByUser && state.gpaByUser[newId] === undefined) {
+        if (templateId && state.gpaByUser[templateId] !== undefined) {
+          try { state.gpaByUser[newId] = JSON.parse(JSON.stringify(state.gpaByUser[templateId])); }
+          catch (e) { state.gpaByUser[newId] = []; }
+        } else {
+          state.gpaByUser[newId] = [];
+        }
+      }
+    }
+    if (typeof FOREST !== 'undefined' && FOREST && !FOREST[newId]) {
+      FOREST[newId] = [];
+    }
+    if (typeof SCHEDULES !== 'undefined' && SCHEDULES && !SCHEDULES[newId]) {
+      SCHEDULES[newId] = [];
+    }
+  }
+
+  function sanitizeAvatar(obj, textVal) {
+    if ('avatar' in obj && typeof obj.avatar === 'string' && obj.avatar.indexOf('http') !== 0 && obj.avatar.indexOf('data:') !== 0) {
+      obj.avatar = textVal;
+    }
+    if ('avatarUrl' in obj) obj.avatarUrl = '';
+    if ('avatar_url' in obj) obj.avatar_url = '';
+  }
+
+  function buildActiveUser() {
+    if (!verifiedUserId) {
+      var guest = cloneBase('student');
+      var gTemplateId = guest.id;
+      ensureUserBuckets('guest', gTemplateId);
+      guest.id = 'guest';
+      guest.name = 'زائر';
+      guest.role = 'student';
+      guest.roleLabel = 'زائر';
+      guest.email = '';
+      guest.verified = false;
+      guest.points = 0;
+      guest.bio = 'تصفح المنصة كزائر.';
+      guest.isGuest = true;
+      if ('fullName' in guest) guest.fullName = 'زائر';
+      if ('shortName' in guest) guest.shortName = 'زائر';
+      sanitizeAvatar(guest, '؟');
+      return guest;
+    }
+
+    var u = cloneBase(verifiedRole);
+    var templateId = u.id;
+    var p = verifiedProfile || {};
+    ensureUserBuckets(verifiedUserId, templateId);
+    u.id = verifiedUserId;
+    u.name = verifiedName || 'مستخدم ذُخر';
+    u.email = verifiedEmail;
+    u.role = verifiedRole;
+    u.roleLabel = ROLE_LABELS[verifiedRole] || verifiedRole;
+    u.isGuest = false;
+    u.verified = (verifiedRole === 'faculty' || verifiedRole === 'admin' || verifiedRole === 'support' || verifiedRole === 'tutor');
+    if ('fullName' in u) u.fullName = u.name;
+    if ('shortName' in u) u.shortName = u.name.split(' ')[0];
+    if (p.college) u.college = p.college;
+    if (p.major) u.major = p.major;
+    if (p.level !== undefined && p.level !== null) u.level = p.level;
+    if (p.bio !== undefined && p.bio !== null) u.bio = p.bio;
+    if (typeof p.points === 'number') u.points = p.points;
+    if (p.avatar_url) {
+      if ('avatarUrl' in u) u.avatarUrl = p.avatar_url;
+      u.avatar_url = p.avatar_url;
+    } else {
+      sanitizeAvatar(u, (u.name || 'ذ').charAt(0));
+    }
+    return u;
+  }
+
+  window.getCurrentUser = function () {
+    if (origUsersSnapshot.student || verifiedUserId) return buildActiveUser();
+    return origGetCurrentUser ? origGetCurrentUser.apply(this, arguments) : {};
+  };
 
   function safeToast(msg) {
     if (typeof window.showToast === 'function') {
@@ -7185,7 +7314,18 @@
     t.id = 'dhukhr-auth-toast';
     t.textContent = msg;
     document.body.appendChild(t);
-    setTimeout(function () { t.remove(); }, 3500);
+    setTimeout(function () { t.remove(); }, 3800);
+  }
+
+  function clearRoleBarIfNotAdmin() {
+    var roleBar = document.getElementById('roleSwitcherBar');
+    if (!roleBar) return;
+    if (verifiedRole === 'admin') {
+      roleBar.style.display = '';
+    } else {
+      roleBar.innerHTML = '';
+      roleBar.style.display = 'none';
+    }
   }
 
   function injectStyles() {
@@ -7193,43 +7333,69 @@
     var style = document.createElement('style');
     style.id = 'dhukhr-auth-style';
     style.textContent = [
+      'html:not(.dhukhr-is-admin) #roleSwitcherBar { display: none !important; }',
       'html:not(.dhukhr-is-admin) [onclick*="switchRole("] { display: none !important; }',
-      'html:not(.dhukhr-is-admin) [data-dhukhr-switcher="1"] { display: none !important; }',
-      '#dhukhr-auth-btn {',
+      '.dh-nav-auth-guest {',
+      '  display: inline-flex !important; align-items: center; gap: 6px;',
+      '  padding: 6px 12px; border-radius: 12px; border: 1px solid #0b6b4f;',
+      '  background: #0b6b4f; color: #ffffff !important; font-size: 12px; font-weight: 800;',
+      '  cursor: pointer; white-space: nowrap;',
+      '}',
+      '.dh-nav-auth-guest:hover { background: #095840; }',
+      '.dh-nav-auth-user {',
+      '  display: inline-flex !important; align-items: center; gap: 6px;',
+      '  padding: 6px 12px; border-radius: 12px; border: 1px solid #cbd5e1;',
+      '  background: #ffffff; color: #0f172a; font-size: 12px; font-weight: 800;',
+      '  cursor: pointer; white-space: nowrap;',
+      '}',
+      'html.dark .dh-nav-auth-user { background: #1e293b; color: #f1f5f9; border-color: #334155; }',
+      '.dh-nav-auth-admin { background: #0b6b4f !important; color: #ffffff !important; border-color: #0b6b4f !important; }',
+      '.dh-nav-dot { width: 8px; height: 8px; border-radius: 9999px; background: #10b981; flex-shrink: 0; }',
+      '.dh-nav-auth-admin .dh-nav-dot { background: #fde047; }',
+      '.dh-nav-role-tag { font-size: 10px; padding: 2px 6px; border-radius: 9999px; background: rgba(11,107,79,0.12); color: #0b6b4f; font-weight: 900; }',
+      'html.dark .dh-nav-role-tag { background: rgba(52,211,153,0.18); color: #6ee7b7; }',
+      '.dh-nav-auth-admin .dh-nav-role-tag { background: rgba(255,255,255,0.2); color: #fef08a; }',
+      '#dhukhr-auth-fallback-btn {',
       '  position: fixed; bottom: 20px; left: 20px; z-index: 9990;',
       '  display: inline-flex; align-items: center; gap: 8px;',
-      '  padding: 10px 16px; border-radius: 9999px; border: 1px solid #cbd5e1;',
-      '  background: #ffffff; color: #0f172a; font-weight: 800; font-size: 13px;',
-      '  cursor: pointer; box-shadow: 0 8px 24px rgba(15, 23, 42, 0.16);',
-      '  font-family: inherit; direction: rtl;',
+      '  padding: 10px 16px; border-radius: 9999px; border: none;',
+      '  background: #0b6b4f; color: #ffffff; font-weight: 800; font-size: 13px;',
+      '  cursor: pointer; box-shadow: 0 8px 24px rgba(15,23,42,0.2); direction: rtl;',
       '}',
-      'html.dark #dhukhr-auth-btn { background: #0f172a; color: #f1f5f9; border-color: #334155; }',
-      '#dhukhr-auth-btn .dh-dot { width: 8px; height: 8px; border-radius: 9999px; background: #94a3b8; }',
-      '#dhukhr-auth-btn.dh-logged .dh-dot { background: #0b6b4f; }',
-      '#dhukhr-auth-btn.dh-admin { background: #0b6b4f; color: #ffffff; border-color: #0b6b4f; }',
-      '#dhukhr-auth-btn.dh-admin .dh-dot { background: #fde047; }',
       '#dhukhr-auth-modal {',
       '  position: fixed; inset: 0; z-index: 9999; display: none;',
       '  align-items: center; justify-content: center; padding: 16px;',
-      '  background: rgba(15, 23, 42, 0.6); backdrop-filter: blur(4px); direction: rtl;',
+      '  background: rgba(15, 23, 42, 0.62); backdrop-filter: blur(4px); direction: rtl;',
       '}',
       '#dhukhr-auth-modal.open { display: flex; }',
       '#dhukhr-auth-card {',
-      '  width: 100%; max-width: 400px; background: #ffffff; color: #0f172a;',
-      '  border-radius: 20px; padding: 24px; box-shadow: 0 24px 64px rgba(15, 23, 42, 0.3);',
-      '  font-family: inherit; box-sizing: border-box;',
+      '  width: 100%; max-width: 420px; max-height: 92vh; overflow-y: auto;',
+      '  background: #ffffff; color: #0f172a; border-radius: 20px; padding: 22px;',
+      '  box-shadow: 0 24px 64px rgba(15, 23, 42, 0.32); font-family: inherit; box-sizing: border-box;',
       '}',
       'html.dark #dhukhr-auth-card { background: #0f172a; color: #f1f5f9; border: 1px solid #334155; }',
       '#dhukhr-auth-card * { box-sizing: border-box; }',
-      '.dh-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 16px; }',
+      '.dh-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 14px; }',
       '.dh-title { font-size: 18px; font-weight: 900; margin: 0; }',
-      '.dh-close { background: none; border: none; font-size: 22px; color: #64748b; cursor: pointer; padding: 2px 8px; }',
-      '.dh-tabs { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; background: #f1f5f9; padding: 4px; border-radius: 12px; margin-bottom: 16px; }',
+      '.dh-close { background: none; border: none; font-size: 24px; line-height: 1; color: #64748b; cursor: pointer; padding: 2px 8px; }',
+      '.dh-tabs { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; background: #f1f5f9; padding: 4px; border-radius: 12px; margin-bottom: 14px; }',
       'html.dark .dh-tabs { background: #1e293b; }',
       '.dh-tab { border: none; background: transparent; padding: 8px; border-radius: 9px; font-weight: 800; font-size: 13px; color: #475569; cursor: pointer; }',
       'html.dark .dh-tab { color: #cbd5e1; }',
       '.dh-tab.active { background: #ffffff; color: #0b6b4f; box-shadow: 0 1px 4px rgba(0,0,0,0.08); }',
       'html.dark .dh-tab.active { background: #0f172a; color: #34d399; }',
+      '.dh-role-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-bottom: 14px; }',
+      '.dh-role-btn {',
+      '  display: flex; align-items: center; justify-content: center; gap: 6px;',
+      '  padding: 9px 10px; border-radius: 11px; border: 1.5px solid #cbd5e1;',
+      '  background: #f8fafc; color: #334155; font-size: 12px; font-weight: 800; cursor: pointer;',
+      '}',
+      'html.dark .dh-role-btn { background: #1e293b; border-color: #334155; color: #cbd5e1; }',
+      '.dh-role-btn.full { grid-column: span 2; padding: 7px 10px; }',
+      '.dh-role-btn.selected { border-color: #0b6b4f; background: #ecfdf5; color: #0b6b4f; }',
+      'html.dark .dh-role-btn.selected { border-color: #34d399; background: rgba(16,185,129,0.16); color: #6ee7b7; }',
+      '.dh-role-note { font-size: 11.5px; line-height: 1.6; padding: 9px 11px; border-radius: 11px; background: #f1f5f9; color: #475569; margin-bottom: 12px; }',
+      'html.dark .dh-role-note { background: #1e293b; color: #cbd5e1; }',
       '.dh-label { display: block; font-size: 12px; font-weight: 800; margin-bottom: 4px; }',
       '.dh-input { width: 100%; padding: 10px 12px; border: 1px solid #cbd5e1; border-radius: 10px; font-size: 14px; margin-bottom: 12px; background: #ffffff; color: #0f172a; }',
       'html.dark .dh-input { background: #1e293b; color: #f1f5f9; border-color: #334155; }',
@@ -7237,7 +7403,7 @@
       '.dh-submit:disabled { opacity: 0.6; cursor: not-allowed; }',
       '.dh-btn-alt { width: 100%; padding: 10px; border: 1px solid #cbd5e1; border-radius: 12px; background: transparent; color: inherit; font-weight: 800; font-size: 13px; cursor: pointer; margin-top: 8px; }',
       '.dh-btn-danger { width: 100%; padding: 10px; border: none; border-radius: 12px; background: #dc2626; color: #ffffff; font-weight: 800; font-size: 13px; cursor: pointer; margin-top: 8px; }',
-      '.dh-msg { font-size: 12px; font-weight: 700; padding: 9px 12px; border-radius: 10px; margin-bottom: 12px; display: none; }',
+      '.dh-msg { font-size: 12px; font-weight: 700; padding: 9px 12px; border-radius: 10px; margin-bottom: 12px; display: none; line-height: 1.5; }',
       '.dh-msg.err { display: block; background: #fee2e2; color: #991b1b; }',
       '.dh-msg.ok { display: block; background: #dcfce7; color: #166534; }',
       '.dh-acc-box { background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 12px; padding: 12px; margin-bottom: 12px; font-size: 13px; }',
@@ -7248,57 +7414,157 @@
     document.head.appendChild(style);
   }
 
-  function tagSwitcherContainers() {
-    var btns = document.querySelectorAll('[onclick*="switchRole("]');
-    for (var i = 0; i < btns.length; i++) {
-      var p = btns[i].parentElement;
-      if (!p || p.getAttribute('data-dhukhr-switcher') === '1') continue;
-      var tag = p.tagName;
-      if (tag === 'BODY' || tag === 'HEADER' || tag === 'NAV' || tag === 'MAIN' || tag === 'SECTION' || tag === 'FORM') continue;
-      var others = p.querySelectorAll('button:not([onclick*="switchRole("]), a, input, select, textarea');
-      if (others.length === 0) {
-        p.setAttribute('data-dhukhr-switcher', '1');
+  function fillAccountBtn(el) {
+    el.textContent = '';
+    el.classList.remove('hidden', 'sm:inline-flex', 'dh-nav-auth-guest', 'dh-nav-auth-user', 'dh-nav-auth-admin');
+
+    if (!verifiedUserId) {
+      el.classList.add('dh-nav-auth-guest');
+      el.textContent = 'تسجيل الدخول / إنشاء حساب';
+      el.title = 'تسجيل الدخول أو إنشاء حساب';
+      return;
+    }
+
+    el.classList.add('dh-nav-auth-user');
+    if (verifiedRole === 'admin') el.classList.add('dh-nav-auth-admin');
+    el.title = 'حسابي: ' + verifiedName + ' (' + (ROLE_LABELS[verifiedRole] || verifiedRole) + ')';
+
+    var dot = document.createElement('span');
+    dot.className = 'dh-nav-dot';
+    dot.setAttribute('aria-hidden', 'true');
+
+    var nameSpan = document.createElement('span');
+    nameSpan.textContent = (verifiedName || 'حسابي').split(' ').slice(0, 2).join(' ');
+
+    var roleSpan = document.createElement('span');
+    roleSpan.className = 'dh-nav-role-tag';
+    roleSpan.textContent = ROLE_LABELS[verifiedRole] || verifiedRole;
+
+    el.appendChild(dot);
+    el.appendChild(nameSpan);
+    el.appendChild(roleSpan);
+  }
+
+  function syncNavbarAuthControls() {
+    var navActions = document.getElementById('navbarActions');
+    var fallback = document.getElementById('dhukhr-auth-fallback-btn');
+
+    if (!navActions) {
+      if (!fallback && document.body) {
+        fallback = document.createElement('button');
+        fallback.id = 'dhukhr-auth-fallback-btn';
+        fallback.type = 'button';
+        fallback.addEventListener('click', openModal);
+        document.body.appendChild(fallback);
       }
+      if (fallback) fillAccountBtn(fallback);
+      return;
+    }
+
+    if (fallback) fallback.remove();
+
+    var oldInjected = document.getElementById('dhukhr-nav-auth-btn');
+    if (oldInjected) oldInjected.remove();
+
+    var controls = navActions.querySelectorAll('button, a');
+    var authBtn = null;
+
+    for (var i = 0; i < controls.length; i++) {
+      var el = controls[i];
+      var oc = el.getAttribute('onclick') || '';
+      if (oc.indexOf("navigateTo('profile'") !== -1 || oc.indexOf('navigateTo("profile"') !== -1) {
+        el.style.display = 'none';
+      } else if (oc.indexOf('openAuthModal') !== -1) {
+        authBtn = el;
+      }
+    }
+
+    if (authBtn) {
+      fillAccountBtn(authBtn);
+    } else {
+      var injected = document.createElement('button');
+      injected.id = 'dhukhr-nav-auth-btn';
+      injected.type = 'button';
+      injected.addEventListener('click', openModal);
+      fillAccountBtn(injected);
+      navActions.appendChild(injected);
     }
   }
 
-  function scheduleTag() {
-    if (obsTimer) return;
-    obsTimer = requestAnimationFrame(function () {
-      obsTimer = null;
-      tagSwitcherContainers();
-    });
+  function applyRoleState(roleKey, shouldOpenDashboard) {
+    if (typeof state !== 'undefined') {
+      state.currentRole = roleKey;
+      var u = buildActiveUser();
+      if (u && typeof resolveMajorKeyFromUser === 'function') {
+        state.selectedPlanCollege = 'كلية الهندسة وعلوم الحاسب';
+        state.selectedPlanMajorKey = resolveMajorKeyFromUser(u);
+        state.selectedPlanLevelFilter = 'all';
+      }
+      if (shouldOpenDashboard && isRestrictedView(roleKey)) {
+        state.currentView = roleKey;
+      } else if (!canAccessView(state.currentView)) {
+        state.currentView = defaultView;
+      }
+    }
+    if (shouldOpenDashboard && isRestrictedView(roleKey) && typeof window.navigateTo === 'function') {
+      window.navigateTo(roleKey);
+    } else {
+      if (typeof window.renderTopBars === 'function') window.renderTopBars();
+      if (typeof window.renderApp === 'function') window.renderApp();
+    }
   }
 
-  function canSwitchTo(roleKey) {
-    if (verifiedRole === 'admin') return true;
-    return roleKey === verifiedRole;
-  }
+  window.renderTopBars = function () {
+    if (typeof state !== 'undefined' && verifiedRole !== 'admin' && state.currentRole !== verifiedRole) {
+      state.currentRole = verifiedRole;
+    }
+    var out = origRenderTopBars ? origRenderTopBars.apply(this, arguments) : undefined;
+    clearRoleBarIfNotAdmin();
+    syncNavbarAuthControls();
+    return out;
+  };
 
-  function forceRole(roleKey) {
-    if (!origSwitchRole) return;
-    if (typeof USERS !== 'undefined' && !USERS[roleKey]) return;
-    try { origSwitchRole(roleKey); } catch (e) {}
-  }
+  window.renderApp = function () {
+    if (typeof state !== 'undefined') {
+      if (verifiedRole !== 'admin' && state.currentRole !== verifiedRole) {
+        state.currentRole = verifiedRole;
+      }
+      if (!canAccessView(state.currentView)) {
+        state.currentView = defaultView;
+      }
+    }
+    if (origRenderApp) return origRenderApp.apply(this, arguments);
+  };
 
   window.switchRole = function (roleKey) {
+    if (VALID_ROLES.indexOf(roleKey) === -1) return;
     if (!canSwitchTo(roleKey)) {
       safeToast('هذه الصلاحية غير متاحة لحسابك.');
-      if (typeof state !== 'undefined' && state.currentRole !== verifiedRole) {
-        forceRole(verifiedRole);
+      if (typeof state !== 'undefined') {
+        state.currentRole = verifiedRole;
+        if (!canAccessView(state.currentView)) state.currentView = defaultView;
       }
+      if (typeof window.renderTopBars === 'function') window.renderTopBars();
+      if (typeof window.renderApp === 'function') window.renderApp();
       return;
+    }
+    if (!isRestrictedView(roleKey) && typeof state !== 'undefined' && isRestrictedView(state.currentView)) {
+      state.currentView = defaultView;
     }
     if (origSwitchRole) return origSwitchRole.apply(this, arguments);
   };
 
-  window.navigateTo = function (page) {
-    if (page === 'admin' && verifiedRole !== 'admin') {
-      safeToast('لوحة مدير المنصة مخصصة للمشرف فقط.');
+  window.navigateTo = function (view, param) {
+    if (view === 'profile' && param === 'guest') {
+      openModal();
       return;
     }
-    if (page === 'support' && verifiedRole !== 'support' && verifiedRole !== 'admin') {
-      safeToast('لوحة الدعم الفني مخصصة لفريق الدعم فقط.');
+    if (!canAccessView(view)) {
+      safeToast(
+        view === 'admin' ? 'لوحة مدير المنصة مخصصة للمشرف فقط.' :
+        view === 'support' ? 'لوحة الدعم الفني مخصصة لفريق الدعم فقط.' :
+        'هذه اللوحة غير متاحة لحسابك.'
+      );
       return;
     }
     if (origNavigateTo) return origNavigateTo.apply(this, arguments);
@@ -7321,36 +7587,47 @@
     el.className = 'dh-msg' + (type ? ' ' + type : '');
   }
 
-  function updateUI() {
-    var btn = document.getElementById('dhukhr-auth-btn');
+  function selectLoginRole(roleKey) {
+    selectedLoginRole = roleKey;
+    var btns = document.querySelectorAll('.dh-role-btn');
+    for (var i = 0; i < btns.length; i++) {
+      var k = btns[i].getAttribute('data-role');
+      if (k === roleKey) btns[i].classList.add('selected');
+      else btns[i].classList.remove('selected');
+    }
+    setMsg('dhukhr-auth-msg', '', '');
+  }
+
+  function updateModalView() {
     var loggedView = document.getElementById('dhukhr-logged-view');
     var guestView = document.getElementById('dhukhr-guest-view');
-    var adminGo = document.getElementById('dhukhr-go-admin');
-    if (!btn) return;
-
-    var dot = btn.querySelector('.dh-dot');
-    var txt = btn.querySelector('.dh-btn-text');
-    btn.classList.remove('dh-logged', 'dh-admin');
+    var dashBtn = document.getElementById('dhukhr-go-dashboard');
+    if (!loggedView || !guestView) return;
 
     if (verifiedUserId) {
-      btn.classList.add('dh-logged');
-      if (verifiedRole === 'admin') btn.classList.add('dh-admin');
-      if (txt) txt.textContent = verifiedName || ROLE_LABELS[verifiedRole] || 'حسابي';
-      if (loggedView) loggedView.style.display = 'block';
-      if (guestView) guestView.style.display = 'none';
-      if (adminGo) adminGo.style.display = (verifiedRole === 'admin') ? 'block' : 'none';
-      var eName = document.getElementById('dhukhr-acc-name');
-      var eMail = document.getElementById('dhukhr-acc-email');
-      var eRole = document.getElementById('dhukhr-acc-role');
-      if (eName) eName.textContent = verifiedName || 'مستخدم ذُخر';
-      if (eMail) eMail.textContent = verifiedEmail;
-      if (eRole) eRole.textContent = ROLE_LABELS[verifiedRole] || verifiedRole;
+      loggedView.style.display = 'block';
+      guestView.style.display = 'none';
+      document.getElementById('dhukhr-acc-name').textContent = verifiedName || 'مستخدم ذُخر';
+      document.getElementById('dhukhr-acc-email').textContent = verifiedEmail;
+      document.getElementById('dhukhr-acc-role').textContent = ROLE_LABELS[verifiedRole] || verifiedRole;
+      if (dashBtn) {
+        if (verifiedRole === 'admin') {
+          dashBtn.style.display = 'block';
+          dashBtn.textContent = 'الدخول إلى لوحة مدير المنصة';
+        } else if (verifiedRole === 'support') {
+          dashBtn.style.display = 'block';
+          dashBtn.textContent = 'الدخول إلى لوحة الدعم الفني';
+        } else if (verifiedRole === 'tutor') {
+          dashBtn.style.display = 'block';
+          dashBtn.textContent = 'الدخول إلى لوحة الشارح';
+        } else {
+          dashBtn.style.display = 'none';
+        }
+      }
     } else {
-      if (txt) txt.textContent = 'تسجيل الدخول';
-      if (loggedView) loggedView.style.display = 'none';
-      if (guestView) guestView.style.display = 'block';
+      loggedView.style.display = 'none';
+      guestView.style.display = 'block';
     }
-    if (dot) dot.setAttribute('aria-hidden', 'true');
   }
 
   function closeModal() {
@@ -7359,50 +7636,55 @@
   }
 
   function openModal() {
+    buildModal();
+    setMsg('dhukhr-auth-msg', '', '');
+    updateModalView();
     var m = document.getElementById('dhukhr-auth-modal');
-    if (m) {
-      setMsg('dhukhr-auth-msg', '', '');
-      updateUI();
-      m.classList.add('open');
-    }
+    if (m) m.classList.add('open');
   }
+
+  window.openAuthModal = openModal;
 
   function setMode(mode) {
     currentMode = mode;
+    var roleSection = document.getElementById('dhukhr-role-section');
+    var signupNote = document.getElementById('dhukhr-signup-note');
     var nameWrap = document.getElementById('dhukhr-name-wrap');
     var submit = document.getElementById('dhukhr-auth-submit');
     var tLogin = document.getElementById('dhukhr-tab-login');
     var tSignup = document.getElementById('dhukhr-tab-signup');
     setMsg('dhukhr-auth-msg', '', '');
+
     if (mode === 'signup') {
+      if (roleSection) roleSection.style.display = 'none';
+      if (signupNote) signupNote.style.display = 'block';
       if (nameWrap) nameWrap.style.display = 'block';
-      if (submit) submit.textContent = 'إنشاء حساب جديد';
+      if (submit) submit.textContent = 'إنشاء حساب طالب جديد';
       if (tLogin) tLogin.classList.remove('active');
       if (tSignup) tSignup.classList.add('active');
     } else {
+      if (roleSection) roleSection.style.display = 'block';
+      if (signupNote) signupNote.style.display = 'none';
       if (nameWrap) nameWrap.style.display = 'none';
-      if (submit) submit.textContent = 'دخول';
+      if (submit) submit.textContent = 'تسجيل الدخول';
       if (tLogin) tLogin.classList.add('active');
       if (tSignup) tSignup.classList.remove('active');
     }
   }
 
-  function buildUI() {
-    if (document.getElementById('dhukhr-auth-btn')) return;
+  function buildModal() {
+    if (document.getElementById('dhukhr-auth-modal')) return;
 
-    var btn = document.createElement('button');
-    btn.id = 'dhukhr-auth-btn';
-    btn.type = 'button';
-    btn.innerHTML = '<span class="dh-dot"></span><span class="dh-btn-text">تسجيل الدخول</span>';
-    btn.addEventListener('click', openModal);
-    document.body.appendChild(btn);
+    var roleButtonsHtml = LOGIN_ROLE_META.map(function (r) {
+      return '<button type="button" class="dh-role-btn' + (r.full ? ' full' : '') + (r.key === 'student' ? ' selected' : '') + '" data-role="' + r.key + '">' + r.icon + ' ' + r.label + '</button>';
+    }).join('');
 
     var modal = document.createElement('div');
     modal.id = 'dhukhr-auth-modal';
     modal.innerHTML = [
       '<div id="dhukhr-auth-card" role="dialog" aria-modal="true">',
       '  <div class="dh-head">',
-      '    <h3 class="dh-title">حساب ذُخر</h3>',
+      '    <h3 class="dh-title">حساب منصة ذُخر</h3>',
       '    <button type="button" class="dh-close" id="dhukhr-auth-close" aria-label="إغلاق">&times;</button>',
       '  </div>',
       '  <div id="dhukhr-guest-view">',
@@ -7411,6 +7693,13 @@
       '      <button type="button" class="dh-tab" id="dhukhr-tab-signup">إنشاء حساب</button>',
       '    </div>',
       '    <div id="dhukhr-auth-msg" class="dh-msg"></div>',
+      '    <div id="dhukhr-role-section">',
+      '      <label class="dh-label">اختر نوع الحساب</label>',
+      '      <div class="dh-role-grid">' + roleButtonsHtml + '</div>',
+      '    </div>',
+      '    <div id="dhukhr-signup-note" class="dh-role-note" style="display:none;">',
+      '      الحسابات الجديدة تُنشأ تلقائياً بصفة <strong>طالب</strong>. ترقية الحساب إلى <strong>دكتور</strong> أو <strong>شارح معتمد</strong> تتم بعد التسجيل عبر التوثيق، وحسابات <strong>الدعم الفني</strong> و<strong>مدير المنصة</strong> تُفعَّل من الإدارة فقط.',
+      '    </div>',
       '    <form id="dhukhr-auth-form">',
       '      <div id="dhukhr-name-wrap" style="display:none;">',
       '        <label class="dh-label" for="dhukhr-auth-name">الاسم الكامل</label>',
@@ -7420,7 +7709,7 @@
       '      <input class="dh-input" id="dhukhr-auth-email" type="email" dir="ltr" required placeholder="name@example.com">',
       '      <label class="dh-label" for="dhukhr-auth-pass">كلمة المرور</label>',
       '      <input class="dh-input" id="dhukhr-auth-pass" type="password" dir="ltr" required minlength="6" placeholder="••••••••">',
-      '      <button type="submit" class="dh-submit" id="dhukhr-auth-submit">دخول</button>',
+      '      <button type="submit" class="dh-submit" id="dhukhr-auth-submit">تسجيل الدخول</button>',
       '    </form>',
       '  </div>',
       '  <div id="dhukhr-logged-view" style="display:none;">',
@@ -7429,7 +7718,7 @@
       '      <div id="dhukhr-acc-email" dir="ltr" style="text-align:right;color:#64748b;font-size:12px;margin-top:2px;"></div>',
       '      <span id="dhukhr-acc-role" class="dh-badge"></span>',
       '    </div>',
-      '    <button type="button" class="dh-btn-alt" id="dhukhr-go-admin" style="display:none;">تبديل إلى لوحة مدير المنصة</button>',
+      '    <button type="button" class="dh-btn-alt" id="dhukhr-go-dashboard" style="display:none;"></button>',
       '    <button type="button" class="dh-btn-danger" id="dhukhr-logout-btn">تسجيل الخروج</button>',
       '  </div>',
       '</div>'
@@ -7442,9 +7731,18 @@
     document.getElementById('dhukhr-tab-login').addEventListener('click', function () { setMode('login'); });
     document.getElementById('dhukhr-tab-signup').addEventListener('click', function () { setMode('signup'); });
 
-    document.getElementById('dhukhr-go-admin').addEventListener('click', function () {
+    var roleBtns = modal.querySelectorAll('.dh-role-btn');
+    for (var i = 0; i < roleBtns.length; i++) {
+      roleBtns[i].addEventListener('click', function () {
+        selectLoginRole(this.getAttribute('data-role'));
+      });
+    }
+
+    document.getElementById('dhukhr-go-dashboard').addEventListener('click', function () {
       closeModal();
-      window.switchRole('admin');
+      if (verifiedRole === 'admin') window.switchRole('admin');
+      else if (verifiedRole === 'support') window.navigateTo('support');
+      else if (verifiedRole === 'tutor') window.navigateTo('tutor');
     });
 
     document.getElementById('dhukhr-logout-btn').addEventListener('click', async function () {
@@ -7452,6 +7750,8 @@
       this.disabled = true;
       try {
         await sb.auth.signOut();
+        var pw = document.getElementById('dhukhr-auth-pass');
+        if (pw) pw.value = '';
         closeModal();
         safeToast('تم تسجيل الخروج.');
       } finally {
@@ -7472,7 +7772,7 @@
 
       setMsg('dhukhr-auth-msg', '', '');
       submitBtn.disabled = true;
-      pendingExplicitLogin = true;
+      verifyingLogin = true;
 
       try {
         if (currentMode === 'signup') {
@@ -7482,124 +7782,144 @@
             options: { data: { full_name: fullName } }
           });
           if (resUp.error) {
-            pendingExplicitLogin = false;
             setMsg('dhukhr-auth-msg', translateError(resUp.error), 'err');
             return;
           }
-          if (!resUp.data.session) {
-            pendingExplicitLogin = false;
+          if (!resUp.data || !resUp.data.session) {
             setMsg('dhukhr-auth-msg', 'تم إنشاء الحساب! افحص بريدك الإلكتروني لتأكيد الحساب ثم سجّل الدخول.', 'ok');
             return;
           }
+          document.getElementById('dhukhr-auth-pass').value = '';
+          verifyingLogin = false;
+          await applySession(resUp.data.session, true, null);
         } else {
           var resIn = await sb.auth.signInWithPassword({ email: email, password: password });
           if (resIn.error) {
-            pendingExplicitLogin = false;
             setMsg('dhukhr-auth-msg', translateError(resIn.error), 'err');
             return;
           }
+          var user = resIn.data && resIn.data.user;
+          if (!user) {
+            setMsg('dhukhr-auth-msg', 'تعذّر إتمام تسجيل الدخول.', 'err');
+            return;
+          }
+          var profRes = await sb.from('profiles').select('*').eq('id', user.id).single();
+          if (profRes.error || !profRes.data) {
+            await sb.auth.signOut();
+            await applySession(null, false, null);
+            setMsg('dhukhr-auth-msg', 'تعذّر التحقق من صلاحيات هذا الحساب في قاعدة البيانات.', 'err');
+            return;
+          }
+          var actualRole = VALID_ROLES.indexOf(profRes.data.role) !== -1 ? profRes.data.role : 'student';
+          if (actualRole !== selectedLoginRole) {
+            await sb.auth.signOut();
+            await applySession(null, false, null);
+            setMsg(
+              'dhukhr-auth-msg',
+              'نوع الحساب المختار غير مطابق. هذا الحساب مسجّل بصفة «' + (ROLE_LABELS[actualRole] || actualRole) + '» وليس «' + (ROLE_LABELS[selectedLoginRole] || selectedLoginRole) + '».',
+              'err'
+            );
+            return;
+          }
+          document.getElementById('dhukhr-auth-pass').value = '';
+          verifyingLogin = false;
+          await applySession(resIn.data.session, true, profRes.data);
         }
       } catch (err) {
-        pendingExplicitLogin = false;
         setMsg('dhukhr-auth-msg', translateError(err), 'err');
       } finally {
+        verifyingLogin = false;
         submitBtn.disabled = false;
       }
     });
   }
 
-  async function applySession(session) {
-    var explicit = pendingExplicitLogin;
-    pendingExplicitLogin = false;
+  async function applySession(session, isExplicit, prefetchedProfile) {
+    var mySeq = ++sessionSeq;
 
     if (!session || !session.user) {
       verifiedUserId = null;
       verifiedEmail = '';
       verifiedName = '';
+      verifiedProfile = null;
       verifiedRole = 'student';
       document.documentElement.classList.remove('dhukhr-is-admin');
-      if (typeof state !== 'undefined' && state.currentRole !== 'student') {
-        forceRole('student');
+      if (typeof state !== 'undefined') {
+        state.currentRole = 'student';
+        if (isRestrictedView(state.currentView)) state.currentView = defaultView;
       }
-      tagSwitcherContainers();
-      updateUI();
+      if (typeof window.renderTopBars === 'function') window.renderTopBars();
+      if (typeof window.renderApp === 'function') window.renderApp();
+      updateModalView();
       return;
     }
 
-    verifiedUserId = session.user.id;
-    verifiedEmail = session.user.email || '';
-    verifiedRole = 'student';
-    verifiedName = '';
-
-    try {
-      var res = await sb
-        .from('profiles')
-        .select('role, full_name')
-        .eq('id', session.user.id)
-        .single();
-
-      if (res.error) {
-        if (explicit) safeToast('تعذّر التحقق من صلاحيات الحساب، تم العرض بوضع الطالب.');
-      } else if (res.data) {
-        verifiedName = res.data.full_name || '';
-        if (VALID_ROLES.indexOf(res.data.role) !== -1) {
-          verifiedRole = res.data.role;
+    var prof = prefetchedProfile || null;
+    if (!prof) {
+      try {
+        var res = await sb.from('profiles').select('*').eq('id', session.user.id).single();
+        if (mySeq !== sessionSeq) return;
+        if (!res.error && res.data) {
+          prof = res.data;
+        } else if (isExplicit) {
+          safeToast('تعذّر التحقق من صلاحيات الحساب، تم الدخول بوضع الطالب.');
         }
+      } catch (e) {
+        if (mySeq !== sessionSeq) return;
+        if (isExplicit) safeToast('تعذّر التحقق من صلاحيات الحساب، تم الدخول بوضع الطالب.');
       }
-    } catch (e) {
-      if (explicit) safeToast('تعذّر التحقق من صلاحيات الحساب، تم العرض بوضع الطالب.');
     }
+
+    var nextRole = (prof && VALID_ROLES.indexOf(prof.role) !== -1) ? prof.role : 'student';
+
+    verifiedUserId = session.user.id;
+    verifiedEmail = (prof && prof.email) || session.user.email || '';
+    verifiedName = (prof && prof.full_name) || (session.user.user_metadata && session.user.user_metadata.full_name) || (verifiedEmail ? verifiedEmail.split('@')[0] : 'مستخدم ذُخر');
+    verifiedProfile = prof;
+    verifiedRole = nextRole;
 
     if (verifiedRole === 'admin') {
       document.documentElement.classList.add('dhukhr-is-admin');
-      if (explicit) forceRole('admin');
     } else {
       document.documentElement.classList.remove('dhukhr-is-admin');
-      if (typeof state !== 'undefined' && state.currentRole !== verifiedRole) {
-        forceRole(verifiedRole);
-      }
     }
 
-    tagSwitcherContainers();
-    updateUI();
+    applyRoleState(verifiedRole, !!isExplicit);
+    updateModalView();
 
-    if (explicit) {
+    if (isExplicit) {
       closeModal();
-      safeToast('أهلاً ' + (verifiedName || 'بك') + ' (' + (ROLE_LABELS[verifiedRole] || verifiedRole) + ')');
+      safeToast('أهلاً ' + verifiedName + ' (' + (ROLE_LABELS[verifiedRole] || verifiedRole) + ')');
     }
   }
 
   function init() {
     injectStyles();
-    tagSwitcherContainers();
-    buildUI();
+    buildModal();
+    clearRoleBarIfNotAdmin();
+    if (typeof window.renderTopBars === 'function') window.renderTopBars();
+    if (typeof window.renderApp === 'function') window.renderApp();
 
-    if (typeof MutationObserver !== 'undefined') {
-      var observer = new MutationObserver(scheduleTag);
-      observer.observe(document.body, { childList: true, subtree: true });
-    }
+    if (typeof sb === 'undefined' || !sb || !sb.auth) return;
 
-    if (typeof sb === 'undefined' || !sb || !sb.auth) {
-      applySession(null);
-      return;
-    }
-
-    sb.auth.getSession().then(function (r) {
-      applySession(r && r.data ? r.data.session : null);
-    });
+    sb.auth.getSession()
+      .then(function (r) {
+        if (verifyingLogin) return;
+        applySession(r && r.data ? r.data.session : null, false, null);
+      })
+      .catch(function () {});
 
     sb.auth.onAuthStateChange(function (event, session) {
-      if (event === 'INITIAL_SESSION') return;
+      if (verifyingLogin || event === 'INITIAL_SESSION') return;
       if (event === 'TOKEN_REFRESHED' && session && session.user && session.user.id === verifiedUserId) return;
-      setTimeout(function () { applySession(session); }, 0);
+      setTimeout(function () {
+        if (!verifyingLogin) applySession(session, false, null);
+      }, 0);
     });
   }
 
-  if (document.body) {
-    init();
-  } else {
-    document.addEventListener('DOMContentLoaded', init);
-  }
+  if (document.body) init();
+  else document.addEventListener('DOMContentLoaded', init);
 })();
 </script>
 </body>
