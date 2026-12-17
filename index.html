@@ -7153,5 +7153,454 @@
     renderTopBars();
     renderApp();
   </script>
+  <script id="dhukhr-auth-patch">
+(function () {
+  var VALID_ROLES = ['student', 'tutor', 'faculty', 'support', 'admin'];
+  var ROLE_LABELS = {
+    student: 'طالب',
+    tutor: 'شارح معتمد',
+    faculty: 'دكتور',
+    support: 'الدعم الفني',
+    admin: 'مدير المنصة'
+  };
+
+  var verifiedRole = 'student';
+  var verifiedUserId = null;
+  var verifiedEmail = '';
+  var verifiedName = '';
+  var pendingExplicitLogin = false;
+  var currentMode = 'login';
+  var obsTimer = null;
+
+  var origSwitchRole = (typeof window.switchRole === 'function') ? window.switchRole : null;
+  var origNavigateTo = (typeof window.navigateTo === 'function') ? window.navigateTo : null;
+
+  function safeToast(msg) {
+    if (typeof window.showToast === 'function') {
+      try { window.showToast(msg); return; } catch (e) {}
+    }
+    var old = document.getElementById('dhukhr-auth-toast');
+    if (old) old.remove();
+    var t = document.createElement('div');
+    t.id = 'dhukhr-auth-toast';
+    t.textContent = msg;
+    document.body.appendChild(t);
+    setTimeout(function () { t.remove(); }, 3500);
+  }
+
+  function injectStyles() {
+    if (document.getElementById('dhukhr-auth-style')) return;
+    var style = document.createElement('style');
+    style.id = 'dhukhr-auth-style';
+    style.textContent = [
+      'html:not(.dhukhr-is-admin) [onclick*="switchRole("] { display: none !important; }',
+      'html:not(.dhukhr-is-admin) [data-dhukhr-switcher="1"] { display: none !important; }',
+      '#dhukhr-auth-btn {',
+      '  position: fixed; bottom: 20px; left: 20px; z-index: 9990;',
+      '  display: inline-flex; align-items: center; gap: 8px;',
+      '  padding: 10px 16px; border-radius: 9999px; border: 1px solid #cbd5e1;',
+      '  background: #ffffff; color: #0f172a; font-weight: 800; font-size: 13px;',
+      '  cursor: pointer; box-shadow: 0 8px 24px rgba(15, 23, 42, 0.16);',
+      '  font-family: inherit; direction: rtl;',
+      '}',
+      'html.dark #dhukhr-auth-btn { background: #0f172a; color: #f1f5f9; border-color: #334155; }',
+      '#dhukhr-auth-btn .dh-dot { width: 8px; height: 8px; border-radius: 9999px; background: #94a3b8; }',
+      '#dhukhr-auth-btn.dh-logged .dh-dot { background: #0b6b4f; }',
+      '#dhukhr-auth-btn.dh-admin { background: #0b6b4f; color: #ffffff; border-color: #0b6b4f; }',
+      '#dhukhr-auth-btn.dh-admin .dh-dot { background: #fde047; }',
+      '#dhukhr-auth-modal {',
+      '  position: fixed; inset: 0; z-index: 9999; display: none;',
+      '  align-items: center; justify-content: center; padding: 16px;',
+      '  background: rgba(15, 23, 42, 0.6); backdrop-filter: blur(4px); direction: rtl;',
+      '}',
+      '#dhukhr-auth-modal.open { display: flex; }',
+      '#dhukhr-auth-card {',
+      '  width: 100%; max-width: 400px; background: #ffffff; color: #0f172a;',
+      '  border-radius: 20px; padding: 24px; box-shadow: 0 24px 64px rgba(15, 23, 42, 0.3);',
+      '  font-family: inherit; box-sizing: border-box;',
+      '}',
+      'html.dark #dhukhr-auth-card { background: #0f172a; color: #f1f5f9; border: 1px solid #334155; }',
+      '#dhukhr-auth-card * { box-sizing: border-box; }',
+      '.dh-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 16px; }',
+      '.dh-title { font-size: 18px; font-weight: 900; margin: 0; }',
+      '.dh-close { background: none; border: none; font-size: 22px; color: #64748b; cursor: pointer; padding: 2px 8px; }',
+      '.dh-tabs { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; background: #f1f5f9; padding: 4px; border-radius: 12px; margin-bottom: 16px; }',
+      'html.dark .dh-tabs { background: #1e293b; }',
+      '.dh-tab { border: none; background: transparent; padding: 8px; border-radius: 9px; font-weight: 800; font-size: 13px; color: #475569; cursor: pointer; }',
+      'html.dark .dh-tab { color: #cbd5e1; }',
+      '.dh-tab.active { background: #ffffff; color: #0b6b4f; box-shadow: 0 1px 4px rgba(0,0,0,0.08); }',
+      'html.dark .dh-tab.active { background: #0f172a; color: #34d399; }',
+      '.dh-label { display: block; font-size: 12px; font-weight: 800; margin-bottom: 4px; }',
+      '.dh-input { width: 100%; padding: 10px 12px; border: 1px solid #cbd5e1; border-radius: 10px; font-size: 14px; margin-bottom: 12px; background: #ffffff; color: #0f172a; }',
+      'html.dark .dh-input { background: #1e293b; color: #f1f5f9; border-color: #334155; }',
+      '.dh-submit { width: 100%; padding: 11px; border: none; border-radius: 12px; background: #0b6b4f; color: #ffffff; font-weight: 900; font-size: 14px; cursor: pointer; }',
+      '.dh-submit:disabled { opacity: 0.6; cursor: not-allowed; }',
+      '.dh-btn-alt { width: 100%; padding: 10px; border: 1px solid #cbd5e1; border-radius: 12px; background: transparent; color: inherit; font-weight: 800; font-size: 13px; cursor: pointer; margin-top: 8px; }',
+      '.dh-btn-danger { width: 100%; padding: 10px; border: none; border-radius: 12px; background: #dc2626; color: #ffffff; font-weight: 800; font-size: 13px; cursor: pointer; margin-top: 8px; }',
+      '.dh-msg { font-size: 12px; font-weight: 700; padding: 9px 12px; border-radius: 10px; margin-bottom: 12px; display: none; }',
+      '.dh-msg.err { display: block; background: #fee2e2; color: #991b1b; }',
+      '.dh-msg.ok { display: block; background: #dcfce7; color: #166534; }',
+      '.dh-acc-box { background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 12px; padding: 12px; margin-bottom: 12px; font-size: 13px; }',
+      'html.dark .dh-acc-box { background: #1e293b; border-color: #334155; }',
+      '.dh-badge { display: inline-block; margin-top: 6px; padding: 3px 10px; border-radius: 9999px; font-size: 11px; font-weight: 900; background: #dcfce7; color: #166534; }',
+      '#dhukhr-auth-toast { position: fixed; top: 20px; left: 50%; transform: translateX(-50%); z-index: 10000; background: #0f172a; color: #fff; padding: 10px 18px; border-radius: 12px; font-size: 13px; font-weight: 800; direction: rtl; }'
+    ].join('\n');
+    document.head.appendChild(style);
+  }
+
+  function tagSwitcherContainers() {
+    var btns = document.querySelectorAll('[onclick*="switchRole("]');
+    for (var i = 0; i < btns.length; i++) {
+      var p = btns[i].parentElement;
+      if (!p || p.getAttribute('data-dhukhr-switcher') === '1') continue;
+      var tag = p.tagName;
+      if (tag === 'BODY' || tag === 'HEADER' || tag === 'NAV' || tag === 'MAIN' || tag === 'SECTION' || tag === 'FORM') continue;
+      var others = p.querySelectorAll('button:not([onclick*="switchRole("]), a, input, select, textarea');
+      if (others.length === 0) {
+        p.setAttribute('data-dhukhr-switcher', '1');
+      }
+    }
+  }
+
+  function scheduleTag() {
+    if (obsTimer) return;
+    obsTimer = requestAnimationFrame(function () {
+      obsTimer = null;
+      tagSwitcherContainers();
+    });
+  }
+
+  function canSwitchTo(roleKey) {
+    if (verifiedRole === 'admin') return true;
+    return roleKey === verifiedRole;
+  }
+
+  function forceRole(roleKey) {
+    if (!origSwitchRole) return;
+    if (typeof USERS !== 'undefined' && !USERS[roleKey]) return;
+    try { origSwitchRole(roleKey); } catch (e) {}
+  }
+
+  window.switchRole = function (roleKey) {
+    if (!canSwitchTo(roleKey)) {
+      safeToast('هذه الصلاحية غير متاحة لحسابك.');
+      if (typeof state !== 'undefined' && state.currentRole !== verifiedRole) {
+        forceRole(verifiedRole);
+      }
+      return;
+    }
+    if (origSwitchRole) return origSwitchRole.apply(this, arguments);
+  };
+
+  window.navigateTo = function (page) {
+    if (page === 'admin' && verifiedRole !== 'admin') {
+      safeToast('لوحة مدير المنصة مخصصة للمشرف فقط.');
+      return;
+    }
+    if (page === 'support' && verifiedRole !== 'support' && verifiedRole !== 'admin') {
+      safeToast('لوحة الدعم الفني مخصصة لفريق الدعم فقط.');
+      return;
+    }
+    if (origNavigateTo) return origNavigateTo.apply(this, arguments);
+  };
+
+  function translateError(err) {
+    var m = ((err && err.message) ? err.message : '').toLowerCase();
+    if (m.indexOf('invalid login credentials') !== -1) return 'البريد الإلكتروني أو كلمة المرور غير صحيحة.';
+    if (m.indexOf('email not confirmed') !== -1) return 'يرجى تأكيد بريدك الإلكتروني أولاً من الرابط المرسل إليك.';
+    if (m.indexOf('user already registered') !== -1) return 'هذا البريد مسجّل مسبقاً، اختر تبويب تسجيل الدخول.';
+    if (m.indexOf('password') !== -1) return 'كلمة المرور يجب أن تكون 6 أحرف على الأقل.';
+    if (m.indexOf('rate limit') !== -1) return 'محاولات كثيرة، انتظر قليلاً ثم أعد المحاولة.';
+    return (err && err.message) ? err.message : 'حدث خطأ غير متوقع.';
+  }
+
+  function setMsg(id, text, type) {
+    var el = document.getElementById(id);
+    if (!el) return;
+    el.textContent = text || '';
+    el.className = 'dh-msg' + (type ? ' ' + type : '');
+  }
+
+  function updateUI() {
+    var btn = document.getElementById('dhukhr-auth-btn');
+    var loggedView = document.getElementById('dhukhr-logged-view');
+    var guestView = document.getElementById('dhukhr-guest-view');
+    var adminGo = document.getElementById('dhukhr-go-admin');
+    if (!btn) return;
+
+    var dot = btn.querySelector('.dh-dot');
+    var txt = btn.querySelector('.dh-btn-text');
+    btn.classList.remove('dh-logged', 'dh-admin');
+
+    if (verifiedUserId) {
+      btn.classList.add('dh-logged');
+      if (verifiedRole === 'admin') btn.classList.add('dh-admin');
+      if (txt) txt.textContent = verifiedName || ROLE_LABELS[verifiedRole] || 'حسابي';
+      if (loggedView) loggedView.style.display = 'block';
+      if (guestView) guestView.style.display = 'none';
+      if (adminGo) adminGo.style.display = (verifiedRole === 'admin') ? 'block' : 'none';
+      var eName = document.getElementById('dhukhr-acc-name');
+      var eMail = document.getElementById('dhukhr-acc-email');
+      var eRole = document.getElementById('dhukhr-acc-role');
+      if (eName) eName.textContent = verifiedName || 'مستخدم ذُخر';
+      if (eMail) eMail.textContent = verifiedEmail;
+      if (eRole) eRole.textContent = ROLE_LABELS[verifiedRole] || verifiedRole;
+    } else {
+      if (txt) txt.textContent = 'تسجيل الدخول';
+      if (loggedView) loggedView.style.display = 'none';
+      if (guestView) guestView.style.display = 'block';
+    }
+    if (dot) dot.setAttribute('aria-hidden', 'true');
+  }
+
+  function closeModal() {
+    var m = document.getElementById('dhukhr-auth-modal');
+    if (m) m.classList.remove('open');
+  }
+
+  function openModal() {
+    var m = document.getElementById('dhukhr-auth-modal');
+    if (m) {
+      setMsg('dhukhr-auth-msg', '', '');
+      updateUI();
+      m.classList.add('open');
+    }
+  }
+
+  function setMode(mode) {
+    currentMode = mode;
+    var nameWrap = document.getElementById('dhukhr-name-wrap');
+    var submit = document.getElementById('dhukhr-auth-submit');
+    var tLogin = document.getElementById('dhukhr-tab-login');
+    var tSignup = document.getElementById('dhukhr-tab-signup');
+    setMsg('dhukhr-auth-msg', '', '');
+    if (mode === 'signup') {
+      if (nameWrap) nameWrap.style.display = 'block';
+      if (submit) submit.textContent = 'إنشاء حساب جديد';
+      if (tLogin) tLogin.classList.remove('active');
+      if (tSignup) tSignup.classList.add('active');
+    } else {
+      if (nameWrap) nameWrap.style.display = 'none';
+      if (submit) submit.textContent = 'دخول';
+      if (tLogin) tLogin.classList.add('active');
+      if (tSignup) tSignup.classList.remove('active');
+    }
+  }
+
+  function buildUI() {
+    if (document.getElementById('dhukhr-auth-btn')) return;
+
+    var btn = document.createElement('button');
+    btn.id = 'dhukhr-auth-btn';
+    btn.type = 'button';
+    btn.innerHTML = '<span class="dh-dot"></span><span class="dh-btn-text">تسجيل الدخول</span>';
+    btn.addEventListener('click', openModal);
+    document.body.appendChild(btn);
+
+    var modal = document.createElement('div');
+    modal.id = 'dhukhr-auth-modal';
+    modal.innerHTML = [
+      '<div id="dhukhr-auth-card" role="dialog" aria-modal="true">',
+      '  <div class="dh-head">',
+      '    <h3 class="dh-title">حساب ذُخر</h3>',
+      '    <button type="button" class="dh-close" id="dhukhr-auth-close" aria-label="إغلاق">&times;</button>',
+      '  </div>',
+      '  <div id="dhukhr-guest-view">',
+      '    <div class="dh-tabs">',
+      '      <button type="button" class="dh-tab active" id="dhukhr-tab-login">تسجيل الدخول</button>',
+      '      <button type="button" class="dh-tab" id="dhukhr-tab-signup">إنشاء حساب</button>',
+      '    </div>',
+      '    <div id="dhukhr-auth-msg" class="dh-msg"></div>',
+      '    <form id="dhukhr-auth-form">',
+      '      <div id="dhukhr-name-wrap" style="display:none;">',
+      '        <label class="dh-label" for="dhukhr-auth-name">الاسم الكامل</label>',
+      '        <input class="dh-input" id="dhukhr-auth-name" type="text" placeholder="مثال: محمد أحمد">',
+      '      </div>',
+      '      <label class="dh-label" for="dhukhr-auth-email">البريد الإلكتروني</label>',
+      '      <input class="dh-input" id="dhukhr-auth-email" type="email" dir="ltr" required placeholder="name@example.com">',
+      '      <label class="dh-label" for="dhukhr-auth-pass">كلمة المرور</label>',
+      '      <input class="dh-input" id="dhukhr-auth-pass" type="password" dir="ltr" required minlength="6" placeholder="••••••••">',
+      '      <button type="submit" class="dh-submit" id="dhukhr-auth-submit">دخول</button>',
+      '    </form>',
+      '  </div>',
+      '  <div id="dhukhr-logged-view" style="display:none;">',
+      '    <div class="dh-acc-box">',
+      '      <div id="dhukhr-acc-name" style="font-weight:900;font-size:15px;"></div>',
+      '      <div id="dhukhr-acc-email" dir="ltr" style="text-align:right;color:#64748b;font-size:12px;margin-top:2px;"></div>',
+      '      <span id="dhukhr-acc-role" class="dh-badge"></span>',
+      '    </div>',
+      '    <button type="button" class="dh-btn-alt" id="dhukhr-go-admin" style="display:none;">تبديل إلى لوحة مدير المنصة</button>',
+      '    <button type="button" class="dh-btn-danger" id="dhukhr-logout-btn">تسجيل الخروج</button>',
+      '  </div>',
+      '</div>'
+    ].join('\n');
+    document.body.appendChild(modal);
+
+    document.getElementById('dhukhr-auth-close').addEventListener('click', closeModal);
+    modal.addEventListener('click', function (e) { if (e.target === modal) closeModal(); });
+    document.addEventListener('keydown', function (e) { if (e.key === 'Escape') closeModal(); });
+    document.getElementById('dhukhr-tab-login').addEventListener('click', function () { setMode('login'); });
+    document.getElementById('dhukhr-tab-signup').addEventListener('click', function () { setMode('signup'); });
+
+    document.getElementById('dhukhr-go-admin').addEventListener('click', function () {
+      closeModal();
+      window.switchRole('admin');
+    });
+
+    document.getElementById('dhukhr-logout-btn').addEventListener('click', async function () {
+      if (typeof sb === 'undefined' || !sb || !sb.auth) return;
+      this.disabled = true;
+      try {
+        await sb.auth.signOut();
+        closeModal();
+        safeToast('تم تسجيل الخروج.');
+      } finally {
+        this.disabled = false;
+      }
+    });
+
+    document.getElementById('dhukhr-auth-form').addEventListener('submit', async function (e) {
+      e.preventDefault();
+      if (typeof sb === 'undefined' || !sb || !sb.auth) {
+        setMsg('dhukhr-auth-msg', 'تعذّر الاتصال بـ Supabase.', 'err');
+        return;
+      }
+      var email = document.getElementById('dhukhr-auth-email').value.trim();
+      var password = document.getElementById('dhukhr-auth-pass').value;
+      var fullName = document.getElementById('dhukhr-auth-name').value.trim();
+      var submitBtn = document.getElementById('dhukhr-auth-submit');
+
+      setMsg('dhukhr-auth-msg', '', '');
+      submitBtn.disabled = true;
+      pendingExplicitLogin = true;
+
+      try {
+        if (currentMode === 'signup') {
+          var resUp = await sb.auth.signUp({
+            email: email,
+            password: password,
+            options: { data: { full_name: fullName } }
+          });
+          if (resUp.error) {
+            pendingExplicitLogin = false;
+            setMsg('dhukhr-auth-msg', translateError(resUp.error), 'err');
+            return;
+          }
+          if (!resUp.data.session) {
+            pendingExplicitLogin = false;
+            setMsg('dhukhr-auth-msg', 'تم إنشاء الحساب! افحص بريدك الإلكتروني لتأكيد الحساب ثم سجّل الدخول.', 'ok');
+            return;
+          }
+        } else {
+          var resIn = await sb.auth.signInWithPassword({ email: email, password: password });
+          if (resIn.error) {
+            pendingExplicitLogin = false;
+            setMsg('dhukhr-auth-msg', translateError(resIn.error), 'err');
+            return;
+          }
+        }
+      } catch (err) {
+        pendingExplicitLogin = false;
+        setMsg('dhukhr-auth-msg', translateError(err), 'err');
+      } finally {
+        submitBtn.disabled = false;
+      }
+    });
+  }
+
+  async function applySession(session) {
+    var explicit = pendingExplicitLogin;
+    pendingExplicitLogin = false;
+
+    if (!session || !session.user) {
+      verifiedUserId = null;
+      verifiedEmail = '';
+      verifiedName = '';
+      verifiedRole = 'student';
+      document.documentElement.classList.remove('dhukhr-is-admin');
+      if (typeof state !== 'undefined' && state.currentRole !== 'student') {
+        forceRole('student');
+      }
+      tagSwitcherContainers();
+      updateUI();
+      return;
+    }
+
+    verifiedUserId = session.user.id;
+    verifiedEmail = session.user.email || '';
+    verifiedRole = 'student';
+    verifiedName = '';
+
+    try {
+      var res = await sb
+        .from('profiles')
+        .select('role, full_name')
+        .eq('id', session.user.id)
+        .single();
+
+      if (res.error) {
+        if (explicit) safeToast('تعذّر التحقق من صلاحيات الحساب، تم العرض بوضع الطالب.');
+      } else if (res.data) {
+        verifiedName = res.data.full_name || '';
+        if (VALID_ROLES.indexOf(res.data.role) !== -1) {
+          verifiedRole = res.data.role;
+        }
+      }
+    } catch (e) {
+      if (explicit) safeToast('تعذّر التحقق من صلاحيات الحساب، تم العرض بوضع الطالب.');
+    }
+
+    if (verifiedRole === 'admin') {
+      document.documentElement.classList.add('dhukhr-is-admin');
+      if (explicit) forceRole('admin');
+    } else {
+      document.documentElement.classList.remove('dhukhr-is-admin');
+      if (typeof state !== 'undefined' && state.currentRole !== verifiedRole) {
+        forceRole(verifiedRole);
+      }
+    }
+
+    tagSwitcherContainers();
+    updateUI();
+
+    if (explicit) {
+      closeModal();
+      safeToast('أهلاً ' + (verifiedName || 'بك') + ' (' + (ROLE_LABELS[verifiedRole] || verifiedRole) + ')');
+    }
+  }
+
+  function init() {
+    injectStyles();
+    tagSwitcherContainers();
+    buildUI();
+
+    if (typeof MutationObserver !== 'undefined') {
+      var observer = new MutationObserver(scheduleTag);
+      observer.observe(document.body, { childList: true, subtree: true });
+    }
+
+    if (typeof sb === 'undefined' || !sb || !sb.auth) {
+      applySession(null);
+      return;
+    }
+
+    sb.auth.getSession().then(function (r) {
+      applySession(r && r.data ? r.data.session : null);
+    });
+
+    sb.auth.onAuthStateChange(function (event, session) {
+      if (event === 'INITIAL_SESSION') return;
+      if (event === 'TOKEN_REFRESHED' && session && session.user && session.user.id === verifiedUserId) return;
+      setTimeout(function () { applySession(session); }, 0);
+    });
+  }
+
+  if (document.body) {
+    init();
+  } else {
+    document.addEventListener('DOMContentLoaded', init);
+  }
+})();
+</script>
 </body>
 </html>
