@@ -7957,9 +7957,22 @@
   if (typeof window.renderApp === 'function') window.renderApp();
 })();
 </script>
-  <script id="dhukhr-resources-live">
+<script id="dhukhr-resources-live">
 (function () {
   if (typeof sb === 'undefined' || !sb || !sb.from) return;
+
+  var ALLOWED_CATEGORIES = ['summary', 'exam', 'video', 'official', 'notes', 'other'];
+
+  function normalizeCategory(rawCat) {
+    var v = String(rawCat || '').trim().toLowerCase();
+    if (ALLOWED_CATEGORIES.indexOf(v) !== -1) return v;
+    if (v.indexOf('faculty') !== -1 || v.indexOf('official') !== -1) return 'official';
+    if (v.indexOf('video') !== -1) return 'video';
+    if (v.indexOf('exam') !== -1 || v.indexOf('quiz') !== -1 || v.indexOf('test') !== -1) return 'exam';
+    if (v.indexOf('note') !== -1) return 'notes';
+    if (v.indexOf('summary') !== -1 || v.indexOf('ملخص') !== -1) return 'summary';
+    return 'other';
+  }
 
   function toUiResource(row) {
     return {
@@ -7968,7 +7981,8 @@
       authorId: row.author_id,
       title: row.title || '',
       description: row.description || '',
-      category: row.category || 'summary',
+      category: normalizeCategory(row.category),
+      rawCategory: row.category || 'summary',
       kind: row.kind || 'file',
       price: Number(row.price) || 0,
       filePath: row.file_path || '',
@@ -8012,26 +8026,56 @@
     }
   }
 
-  // التقاط أي ملف يختاره المستخدم من أي input[type="file"]
+  // إضافة حقل رفع PDF تلقائياً داخل نافذة إضافة المحتوى إن لم يكن موجوداً
+  function ensurePdfInputInModal() {
+    var upTitle = document.getElementById('upTitle');
+    if (!upTitle) return;
+    if (document.getElementById('upPdfFile')) return;
+
+    var host = upTitle.closest('form') || upTitle.parentElement?.parentElement || upTitle.parentElement;
+    if (!host) return;
+
+    var wrap = document.createElement('div');
+    wrap.className = 'space-y-1.5 mt-3';
+    wrap.innerHTML =
+      '<label for="upPdfFile" class="block text-xs font-extrabold text-slate-700">ملف PDF (اختياري/مطلوب للملفات)</label>' +
+      '<input id="upPdfFile" type="file" accept="application/pdf,.pdf" class="block w-full text-xs text-slate-700 file:ml-3 file:py-2 file:px-3 file:rounded-xl file:border-0 file:text-xs file:font-extrabold file:bg-emerald-50 file:text-[#0B6B4F] hover:file:bg-emerald-100 border border-slate-200 rounded-xl p-1.5 bg-slate-50"/>';
+
+    var descEl = document.getElementById('upDesc');
+    var descBox = descEl ? (descEl.closest('div.space-y-1, div.space-y-1\\.5, div.mb-3, div.mb-4') || descEl.parentElement) : null;
+    if (descBox && descBox.parentElement) {
+      descBox.parentElement.insertBefore(wrap, descBox.nextSibling);
+    } else {
+      host.appendChild(wrap);
+    }
+  }
+
+  var obs = new MutationObserver(function () {
+    ensurePdfInputInModal();
+  });
+  obs.observe(document.body, { childList: true, subtree: true });
+
   document.addEventListener('change', function (e) {
-    const inp = e.target;
+    var inp = e.target;
     if (inp && inp.type === 'file' && inp.files && inp.files.length > 0) {
       window.__dhukhrSelectedFile = inp.files[0];
     }
   }, true);
 
   function findAttachedFile() {
+    var specific = document.getElementById('upPdfFile');
+    if (specific && specific.files && specific.files.length > 0) return specific.files[0];
     if (window.__dhukhrSelectedFile) return window.__dhukhrSelectedFile;
-    const modal = document.getElementById('modalContainer') || document.body;
-    const fileInputs = modal.querySelectorAll('input[type="file"]');
-    for (const inp of fileInputs) {
-      if (inp.files && inp.files.length > 0) return inp.files[0];
+    var modal = document.getElementById('modalContainer') || document.body;
+    var inputs = modal.querySelectorAll('input[type="file"]');
+    for (var i = 0; i < inputs.length; i++) {
+      if (inputs[i].files && inputs[i].files.length > 0) return inputs[i].files[0];
     }
     return null;
   }
 
   window.submitNewResource = async function () {
-    const user = (typeof getCurrentUser === 'function') ? getCurrentUser() : null;
+    var user = (typeof getCurrentUser === 'function') ? getCurrentUser() : null;
     const { data: authData } = await sb.auth.getUser();
     const authUser = authData && authData.user ? authData.user : null;
 
@@ -8042,16 +8086,17 @@
       return;
     }
 
-    const rawCourseVal = document.getElementById('upCourse')?.value || '';
-    const courseId = (typeof resolveCourseId === 'function')
+    var rawCourseVal = document.getElementById('upCourse')?.value || '';
+    var courseId = (typeof resolveCourseId === 'function')
       ? resolveCourseId(rawCourseVal)
       : (rawCourseVal || (typeof COURSES !== 'undefined' && COURSES[0] ? COURSES[0].id : 'course-101-سلم'));
 
-    const category = document.getElementById('upCategory')?.value || 'summary';
-    const title = (document.getElementById('upTitle')?.value || '').trim();
-    const description = (document.getElementById('upDesc')?.value || '').trim() || 'محتوى أكاديمي مضاف عبر منصة ذُخر.';
-    const rawPrice = Number(document.getElementById('upPrice')?.value || 0);
-    const finalPrice = category === 'faculty_official' ? 0 : Math.max(0, rawPrice);
+    var rawCategory = document.getElementById('upCategory')?.value || 'summary';
+    var category = normalizeCategory(rawCategory);
+    var title = (document.getElementById('upTitle')?.value || '').trim();
+    var description = (document.getElementById('upDesc')?.value || '').trim() || 'محتوى أكاديمي مضاف عبر منصة ذُخر.';
+    var rawPrice = Number(document.getElementById('upPrice')?.value || 0);
+    var finalPrice = (rawCategory === 'faculty_official' || category === 'official') ? 0 : Math.max(0, rawPrice);
 
     if (!title) {
       if (typeof showToast === 'function') showToast('يرجى كتابة عنوان المحتوى.', 'error');
@@ -8062,34 +8107,34 @@
       return;
     }
 
-    const fileObj = findAttachedFile();
-    let filePath = null;
+    var fileObj = findAttachedFile();
+    var filePath = null;
 
     if (fileObj) {
-      const isPdf = fileObj.type === 'application/pdf' || /\.pdf$/i.test(fileObj.name);
-      if (!isPdf && fileObj.type && !/pdf|document|presentation|image|video|zip/i.test(fileObj.type)) {
+      var isPdf = fileObj.type === 'application/pdf' || /\.pdf$/i.test(fileObj.name);
+      if (!isPdf) {
         if (typeof showToast === 'function') {
-          showToast('صيغة الملف غير مدعومة، يرجى اختيار ملف PDF صالح.', 'error');
+          showToast('يرجى اختيار ملف بصيغة PDF فقط.', 'error');
         }
         return;
       }
 
-      const bucket = finalPrice > 0 ? 'resources-paid' : 'resources-free';
-      const safeName = fileObj.name.replace(/[^a-zA-Z0-9._-]/g, '_');
-      const storagePath = authUser.id + '/' + Date.now() + '_' + safeName;
+      var bucket = finalPrice > 0 ? 'resources-paid' : 'resources-free';
+      var safeName = fileObj.name.replace(/[^a-zA-Z0-9._-]/g, '_');
+      var storagePath = authUser.id + '/' + Date.now() + '_' + safeName;
 
-      if (typeof showToast === 'function') showToast('جاري رفع الملف إلى التخزين...', 'info');
+      if (typeof showToast === 'function') showToast('جاري رفع ملف PDF إلى التخزين...', 'info');
 
       const { data: upData, error: upErr } = await sb.storage
         .from(bucket)
         .upload(storagePath, fileObj, {
-          contentType: fileObj.type || 'application/pdf',
+          contentType: 'application/pdf',
           upsert: false
         });
 
       if (upErr) {
         if (typeof showToast === 'function') {
-          showToast('فشل رفع الملف: ' + upErr.message, 'error');
+          showToast('فشل رفع ملف PDF: ' + upErr.message, 'error');
         }
         return;
       }
@@ -8097,16 +8142,16 @@
       filePath = (upData && upData.path) ? upData.path : storagePath;
     }
 
-    const roleNow = (user && user.role) || 'student';
-    const autoApprove = (roleNow === 'admin' || roleNow === 'faculty' || roleNow === 'tutor');
+    var roleNow = (user && user.role) || 'student';
+    var autoApprove = (roleNow === 'admin' || roleNow === 'faculty' || roleNow === 'tutor');
 
-    const payload = {
+    var payload = {
       course_id: courseId,
       author_id: authUser.id,
       title: title,
       description: description,
       category: category,
-      kind: /video/i.test(category) ? 'video' : 'file',
+      kind: category === 'video' ? 'video' : 'file',
       price: finalPrice,
       file_path: filePath,
       is_approved: autoApprove,
@@ -8126,6 +8171,8 @@
     }
 
     window.__dhukhrSelectedFile = null;
+    var fileInpEl = document.getElementById('upPdfFile');
+    if (fileInpEl) fileInpEl.value = '';
     if (typeof closeModal === 'function') closeModal();
     await loadResources();
 
